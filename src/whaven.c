@@ -64,7 +64,11 @@ char option[NUMOPTIONS] = {
   0,  // 0 - Video type
   0,  // 1 -
   0,  // 2 -
+#ifdef WHAVEN_GAMESTATION_GO
+  3,  // 3 - 1 = Mouse, +2 = Joystick (trackball and gamepad)
+#else
   1,  // 3 - 1 = Mouse, +2 = Joystick
+#endif
   0,  // 4 -
   0,  // 5 -
   1,  // 6 - Video mode
@@ -1233,7 +1237,12 @@ int app_main(int argc,const char * const argv[]) {
     // creating a 'user_profiles_disabled' file in the current working
     // directory where the game was launched makes the installation
     // "portable" by writing into the working directory
+#ifdef WHAVEN_GAMESTATION_GO
+    // GameStation Go: config, log and saves always live in the game folder.
+    if (1) {
+#else
     if (access("user_profiles_disabled", F_OK) == 0) {
+#endif
         char cwd[BMAX_PATH+1];
         if (getcwd(cwd, sizeof(cwd))) {
             addsearchpath(cwd);
@@ -1241,7 +1250,11 @@ int app_main(int argc,const char * const argv[]) {
     } else {
         char *supportdir;
         char dirpath[BMAX_PATH+1];
+        char startdir[BMAX_PATH+1];
         int asperr;
+
+        startdir[0] = 0;
+        if (!getcwd(startdir, sizeof(startdir))) startdir[0] = 0;
 
         if ((supportdir = Bgetsupportdir(0))) {
     #if defined(_WIN32) || defined(__APPLE__)
@@ -1263,6 +1276,11 @@ int app_main(int argc,const char * const argv[]) {
             }
             free(supportdir);
         }
+#ifdef WHAVEN_GAMESTATION_GO
+        // The launcher starts in the game data directory; keep it searchable
+        // after switching to the profile directory.
+        if (startdir[0]) addsearchpath(startdir);
+#endif
     }
 
     buildsetlogfile("whaven.log");

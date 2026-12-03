@@ -20,7 +20,7 @@ static void smkplayfeeder(char **ptr, unsigned int *length) {
 int
 smkplayseq(char *name)
 {
-     char path[BMAX_PATH], result = SMK_DONE;
+     char path[BMAX_PATH]; signed char result = SMK_DONE;
      int fh, flen, i, ret = 0;
 
      unsigned char smkpal[NUMSMKTILES][768], smkchannels[7], smkbitdepth[7], *smkbuf = NULL;
@@ -49,8 +49,31 @@ smkplayseq(char *name)
           return -1;
      }
 
-     kread(fh, smkbuf, flen);
+     if (kread(fh, smkbuf, flen) != flen) {
+          buildprintf("smkplayseq(\"%s\"): short read of %d byte file\n", name, flen);
+          kclose(fh);
+          free(smkbuf);
+          return -1;
+     }
      kclose(fh);
+     buildprintf("smkplayseq(\"%s\"): loaded %d bytes\n", path, flen);
+
+     // libsmacker asserts on malformed input, so sanity-check the header first.
+     {
+          const unsigned char *h = smkbuf;
+          unsigned long frames = 0, trees = 0;
+          int ok = flen >= 104 && h[0] == 'S' && h[1] == 'M' && h[2] == 'K' && (h[3] == '2' || h[3] == '4');
+          if (ok) {
+               frames = h[12] | (h[13] << 8) | (h[14] << 16) | ((unsigned long)h[15] << 24);
+               trees = h[52] | (h[53] << 8) | (h[54] << 16) | ((unsigned long)h[55] << 24);
+               if (frames > 100000 || 104 + frames * 5 + trees > (unsigned long)flen) ok = 0;
+          }
+          if (!ok) {
+               buildprintf("smkplayseq(\"%s\"): not a valid Smacker file; skipping\n", path);
+               free(smkbuf);
+               return -1;
+          }
+     }
 
      smkseq = smk_open_memory(smkbuf, flen);
      if (!smkseq) {

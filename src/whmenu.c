@@ -224,23 +224,247 @@ void svgafullscreenpic(short pic1, short pic2) {
                 0,8+16+64,0,0,xdim-1,ydim-1);
 }
 
+// The main menu art has five fixed rows. To fit an OPTIONS row above HELP the
+// tile is drawn in two slices, the lower one shifted down by MENUROWSHIFT.
+#define MENUROWSHIFT 26
+#define MENUSETTINGSROW 3
+#define MENUQUITROW 5
+#define MENUROWS 6
+
+// OPTIONS has no art of its own, and the quit prompt has "Y / N" baked into
+// its art. Both are composed at run time from letters cut out of the NEW GAME,
+// LOAD / SAVE, BLOOD & GORE, HELP and QUIT item tiles (which share the
+// yellow/red menu lettering). If the tiles aren't the expected size, OPTIONS falls back
+// to the plain font and the quit prompt is left alone.
+#define SETTINGSTILE_NORMAL (MAXTILES-100)
+#define SETTINGSTILE_GREEN  (MAXTILES-101)
+#define MENUSETTINGSCENTER 216
+
+struct menuglyphsrc { int tile, w, h, ox, oy; };   // ox,oy: origin inside MENUSELECTIONS
+// Column range inside the item tile. Pixels left of xcut and at or below ycut
+// belong to the neighbouring letter and are ignored (ycut 0 = no cut).
+struct menuglyph { int src, x0, x1, xcut, ycut; };
+
+enum { GSRC_NEW, GSRC_LOAD, GSRC_BLOOD, GSRC_QUIT, GSRC_HELP, GSRC_COUNT };
+
+static const struct menuglyphsrc menuglyphsrcs[GSRC_COUNT] = {
+    { NEWGAMEGREEN,   146, 19, 15, 0 },
+    { NEWGAMEGREEN+1, 153, 21, 13, 22 },
+    { NEWGAMEGREEN+2, 180, 22, 0, 46 },
+    { QUITGREEN,       60, 25, 56, 92 },
+    { NEWGAMEGREEN+3,  62, 24, 57, 68 },
+};
+
+static const struct menuglyph glyph_S = { GSRC_LOAD,  87, 102 };
+static const struct menuglyph glyph_T = { GSRC_QUIT,  42,  59 };
+static const struct menuglyph glyph_I = { GSRC_QUIT,  34,  41 };
+static const struct menuglyph glyph_N = { GSRC_NEW,    1,  16 };
+static const struct menuglyph glyph_A = { GSRC_LOAD, 103, 118 };
+static const struct menuglyph glyph_B = { GSRC_BLOOD,  0,  16 };
+static const struct menuglyph glyph_O = { GSRC_LOAD,  10,  27, 14, 17 };
+static const struct menuglyph glyph_P = { GSRC_HELP,  46,  61, 50, 20 };
+
+static int menusettingsok = -1;
+static int menusettingsbase;
+
+static int menuglyphpixel(const struct menuglyph *g, int x, int y, int normal) {
+    const struct menuglyphsrc *s = &menuglyphsrcs[g->src];
+    int tile = normal ? MENUSELECTIONS : s->tile;
+
+    if (g->ycut && x < g->xcut && y >= g->ycut) return 255;
+    if (normal) { x += s->ox; y += s->oy; }
+    if (x < 0 || y < 0 || x >= tilesizx[tile] || y >= tilesizy[tile]) return 255;
+    if (waloff[tile] == 0) loadtile(tile);
+    if (waloff[tile] == 0) return 255;
+    return ((unsigned char *)waloff[tile])[x*tilesizy[tile]+y];
+}
+
+static int menuglyphtilesok(void) {
+    int i;
+    for (i = 0; i < GSRC_COUNT; i++) {
+        const struct menuglyphsrc *s = &menuglyphsrcs[i];
+        if (tilesizx[s->tile] != s->w || tilesizy[s->tile] != s->h) return 0;
+    }
+    return tilesizx[MENUSELECTIONS] == 180 && tilesizy[MENUSELECTIONS] == 117;
+}
+
+// Top and bottom occupied rows of a glyph.
+static void menuglyphextent(const struct menuglyph *g, int *top, int *bot) {
+    int x, y;
+    *top = menuglyphsrcs[g->src].h; *bot = -1;
+    for (x = g->x0; x <= g->x1; x++)
+        for (y = 0; y < menuglyphsrcs[g->src].h; y++)
+            if (menuglyphpixel(g, x, y, 0) != 255) {
+                if (y < *top) *top = y;
+                if (y > *bot) *bot = y;
+            }
+}
+
+// Draw a glyph into a column-major buffer, its bottom on row dbot. Gaps in the
+// glyph leave the buffer alone.
+static void menuglyphblit(unsigned char *dst, int dw, int dh, int dx, int dbot,
+                          const struct menuglyph *g, int normal) {
+    int top, bot, x, y;
+
+    menuglyphextent(g, &top, &bot);
+    for (x = g->x0; x <= g->x1; x++, dx++) {
+        if (dx < 0 || dx >= dw) continue;
+        for (y = top; y <= bot; y++) {
+            int v = menuglyphpixel(g, x, y, normal), yy = dbot - (bot - y);
+            if (v == 255 || yy < 0 || yy >= dh) continue;
+            dst[dx*dh+yy] = (unsigned char)v;
+        }
+    }
+}
+
+// Debug aid: with WHAVEN_GSG_INPUT_DEBUG set, write the menu art to
+// menu-tiles.bin (per tile: int32 tile, w, h, then w*h column-major bytes).
+static void menudumptiles(void) {
+    static const int tiles[] = { MENUSELECTIONS, NEWGAMEGREEN, NEWGAMEGREEN+1, NEWGAMEGREEN+2,
+                                 NEWGAMEGREEN+3, NEWGAMEGREEN+4, AREYOUSURE };
+    const char *dir = getenv("WHAVEN_DUMP_DIR");
+    char path[512];
+    FILE *fp;
+    unsigned i;
+
+    if (!getenv("WHAVEN_GSG_INPUT_DEBUG") || !dir) return;
+    snprintf(path, sizeof(path), "%s/menu-tiles.bin", dir);
+    fp = fopen(path, "wb");
+    if (!fp) return;
+    for (i = 0; i < sizeof(tiles)/sizeof(tiles[0]); i++) {
+        int hdr[3], t = tiles[i];
+        if (waloff[t] == 0) loadtile(t);
+        hdr[0] = t; hdr[1] = tilesizx[t]; hdr[2] = tilesizy[t];
+        fwrite(hdr, sizeof(int), 3, fp);
+        if (waloff[t]) fwrite((void *)waloff[t], 1, (size_t)hdr[1]*hdr[2], fp);
+    }
+    fclose(fp);
+}
+
+// Replace the "Y / N" of the quit prompt with "A / B".
+static void menubuildquitprompt(void) {
+    const int tile = AREYOUSURE, ytop = 30;
+    int w = tilesizx[tile], h = tilesizy[tile], x, y, bot = 0;
+    short anm;
+    unsigned char *old, *dst;
+
+    if (w != 189 || h != 57) return;
+    if (waloff[tile] == 0) loadtile(tile);
+    if (waloff[tile] == 0) return;
+    old = (unsigned char *)malloc(w*h);
+    if (!old) return;
+    memcpy(old, (void *)waloff[tile], w*h);
+    anm = picanm[tile];
+
+    dst = (unsigned char *)allocatepermanenttile(tile, w, h);
+    if (!dst) { free(old); return; }
+    picanm[tile] = anm;
+    memcpy(dst, old, w*h);
+    free(old);
+
+    // Baseline of the old N, then wipe the Y and the N.
+    for (x = 110; x <= 131; x++)
+        for (y = ytop; y < h; y++)
+            if (dst[x*h+y] != 255 && y > bot) bot = y;
+    for (x = 60; x <= 89; x++) for (y = ytop; y < h; y++) dst[x*h+y] = 255;
+    for (x = 107; x < w; x++) for (y = ytop; y < h; y++) dst[x*h+y] = 255;
+
+    menuglyphblit(dst, w, h, 75 - (glyph_A.x1 - glyph_A.x0 + 1) / 2, bot, &glyph_A, 1);
+    menuglyphblit(dst, w, h, 121 - (glyph_B.x1 - glyph_B.x0 + 1) / 2, bot, &glyph_B, 1);
+}
+
+static void menubuildsettings(void) {
+    static const struct menuglyph *word[7] = {
+        &glyph_O, &glyph_P, &glyph_T, &glyph_I, &glyph_O, &glyph_N, &glyph_S };
+    int i, x, width = 0, height = 0, top, bot, base;
+    unsigned char *buf[2];
+
+    menudumptiles();
+    menusettingsok = 0;
+    if (!menuglyphtilesok()) return;
+
+    for (i = 0; i < 7; i++) {
+        menuglyphextent(word[i], &top, &bot);
+        width += word[i]->x1 - word[i]->x0 + 1;
+        if (bot - top + 1 > height) height = bot - top + 1;
+    }
+
+    buf[0] = (unsigned char *)allocatepermanenttile(SETTINGSTILE_NORMAL, width, height);
+    buf[1] = (unsigned char *)allocatepermanenttile(SETTINGSTILE_GREEN, width, height);
+    if (!buf[0] || !buf[1]) return;
+    memset(buf[0], 255, width*height);
+    memset(buf[1], 255, width*height);
+
+    for (x = 0, i = 0; i < 7; i++) {
+        menuglyphblit(buf[0], width, height, x, height - 1, word[i], 1);
+        menuglyphblit(buf[1], width, height, x, height - 1, word[i], 0);
+        x += word[i]->x1 - word[i]->x0 + 1;
+    }
+
+    // Baseline of the NEW GAME text, so OPTIONS sits level with its row.
+    menuglyphextent(&glyph_N, &top, &base);
+    menusettingsbase = base;
+    menubuildquitprompt();
+    menusettingsok = 1;
+}
+
+static int menuscreeny(int y) {
+    return svga ? (int)scale(y, ydim, 480) : y;
+}
+
+static void menudrawselections(int select, const int redpic[][2]) {
+    int end2 = redpic[2][1] + tilesizy[NEWGAMEGREEN+2];
+    int split = end2 < redpic[MENUSETTINGSROW][1] ? (end2 + redpic[MENUSETTINGSROW][1]) / 2 : redpic[MENUSETTINGSROW][1];
+    char label[] = "options";
+    int i, width = 0, x, y;
+
+    if (menusettingsok < 0) menubuildsettings();
+
+    rotatesprite(svgaxoff+127*svgascale,58*svgascale,svgascale,0,MENUSELECTIONS,0,0,
+                 svgaoverstat,0,0,xdim-1,menuscreeny(split)-1);
+    // The shadow under BLOOD & GORE runs two rows past the split; keep those
+    // rows in place outside the HELP/QUIT columns so they don't get shifted.
+    rotatesprite(svgaxoff+127*svgascale,58*svgascale,svgascale,0,MENUSELECTIONS,0,0,
+                 svgaoverstat,0,0,((svgaxoff+177*svgascale)>>16)-1,menuscreeny(split+2)-1);
+    rotatesprite(svgaxoff+127*svgascale,58*svgascale,svgascale,0,MENUSELECTIONS,0,0,
+                 svgaoverstat,(svgaxoff+248*svgascale)>>16,0,xdim-1,menuscreeny(split+2)-1);
+    rotatesprite(svgaxoff+127*svgascale,(58+MENUROWSHIFT)*svgascale,svgascale,0,MENUSELECTIONS,0,0,
+                 svgaoverstat,(svgaxoff+177*svgascale)>>16,menuscreeny(split+MENUROWSHIFT),
+                 ((svgaxoff+248*svgascale)>>16)-1,ydim-1);
+
+    if (menusettingsok > 0) {
+        short tile = select == MENUSETTINGSROW ? SETTINGSTILE_GREEN : SETTINGSTILE_NORMAL;
+        x = MENUSETTINGSCENTER - tilesizx[tile] / 2;
+        // Body of the lettering (tall glyphs like the i dot stick up) is centred in the gap.
+        y = redpic[MENUSETTINGSROW][1] + MENUROWSHIFT - 5 - (tilesizy[tile] - 1);
+        menuwritesprite(x, y, tile, 0, 0, 0);
+    }
+    else {
+        for (i = 0; label[i]; i++) width += tilesizx[THEFONT + label[i] - 'a'] + 1;
+        x = 127 + (tilesizx[MENUSELECTIONS] - width) / 2;
+        y = redpic[MENUSETTINGSROW][1] + (MENUROWSHIFT - tilesizy[THEFONT]) / 2;
+        fancyfont(x, y, THEFONT, label, select == MENUSETTINGSROW ? 7 : 0);
+    }
+
+    if (select != MENUSETTINGSROW) {
+        int tile = NEWGAMEGREEN + (select < MENUSETTINGSROW ? select : select - 1);
+        menuwritesprite(redpic[select][0], redpic[select][1], tile, 0, 0, 0);
+    }
+}
+
 int menuscreen(struct player *plr) {
 
-    struct {
-        int x;
-        int y;
-    }redpic[5] = {
+    const int redpic[MENUROWS][2] = {
                         { 142,58 },
                         { 140,80 },
                         { 127,104 },
-                        { 184,126 },
-                        { 183,150 } };
+                        { 0,126 },
+                        { 184,126+MENUROWSHIFT },
+                        { 183,150+MENUROWSHIFT } };
 
     int exit=0;
     int select=0;
-    short redpicnum;
     int goaltime;
-    const char settingsstr[] = "Press / for settings";
     void configmenu(void);
 
 
@@ -251,8 +475,6 @@ int menuscreen(struct player *plr) {
 
 //JSA BLORB
     SND_CheckLoops();
-
-    redpicnum=NEWGAMEGREEN;
 
     keystatus[1]=keystatus[0x1c]=keystatus[0x9c]=0;
 
@@ -279,14 +501,7 @@ int menuscreen(struct player *plr) {
         handleevents();
         OSD_DispatchQueued();
         menubackground();
-        menuwritesprite(127,58,MENUSELECTIONS,0,0,0);
-
-        if( select < 5) {
-            redpicnum=NEWGAMEGREEN+select;
-            menuwritesprite(redpic[select].x,redpic[select].y,redpicnum,0,0,0);
-        }
-        printext256(xdim-(svgaxoff>>16)-8*sizeof(settingsstr)-18+2,ydim-18+2,2,-1,settingsstr,2);
-        printext256(xdim-(svgaxoff>>16)-8*sizeof(settingsstr)-18,ydim-18,29,-1,settingsstr,2);
+        menudrawselections(select, redpic);
 
         nextpage();
 
@@ -294,7 +509,7 @@ int menuscreen(struct player *plr) {
                 if( keystatus[LDN] || keystatus[RDN] ) {
                     TEMPSND();
                     select++;
-                    if ( select > 4 )
+                    if ( select >= MENUROWS )
                         select=0;
                     goaltime=totalclock+15L;
                 }
@@ -302,7 +517,7 @@ int menuscreen(struct player *plr) {
                     TEMPSND();
                     select--;
                     if ( select < 0 )
-                        select=4;
+                        select=MENUROWS-1;
                     goaltime=totalclock+15L;
                 }
                 if( keystatus[1] > 0) {
@@ -313,7 +528,7 @@ int menuscreen(struct player *plr) {
                         exit=1;
                     }
                     else
-                        select=4;
+                        select=MENUQUITROW;
                     keystatus[1]=0;
                 }
                 if( keystatus[0x35] ) {
@@ -359,15 +574,16 @@ int menuscreen(struct player *plr) {
                     break;
                     case 3:
                         TEMPSND();
-                        help();
+                        configmenu();
+                        keystatus[0x1c]=keystatus[0x9c]=0;keystatus[1]=0;
                     break;
                     case 4:
                         TEMPSND();
-                        quit();
+                        help();
                     break;
                     case 5:
-                        totalclock=totalclock;
-                        exit=1;
+                        TEMPSND();
+                        quit();
                     break;
                     } // switch
                 } // if
@@ -535,46 +751,6 @@ void quit(void) {
         keystatus[1]=0;
     }
     else {
-        if(svga) {
-            exit=0;
-            while( !exit ){
-                handleevents();
-                svgafullscreenpic(SVGAORDER1, SVGAORDER2);
-                nextpage();
-
-                if(keystatus[0x39] > 0 || keystatus[1] > 0)
-                    exit=1;
-            }
-            keystatus[0x39]=0;
-            keystatus[1]=0;
-        }
-        else {
-            keystatus[0x39]=0;
-            keystatus[1]=0;
-            exit=0;
-            while( !exit ){
-                handleevents();
-                menuwritesprite(0,0,ORDER1,0,0,0);
-                nextpage();
-
-                if(keystatus[0x39] > 0 || keystatus[1] > 0)
-                    exit=1;
-            }
-            keystatus[0x39]=0;
-            keystatus[1]=0;
-            exit=0;
-            /*
-            while( !exit ){
-                if(keystatus[0x39] > 0 || keystatus[1] > 0)
-                    exit=1;
-                overwritesprite(0,0,ORDER2,0,0,0);
-                nextpage();
-            }
-            keystatus[0x39]=0;
-            keystatus[1]=0;
-            exit=0;
-            */
-        }
         shutdowngame();
     }
 
@@ -914,7 +1090,14 @@ void savegametext(int select) {
     for(i=0;i<128;i++)
         keystatus[i]=0;
 
-    strcpy(temp,"-");
+    if( Bstrcasecmp(savedgamenames[select].name,"empty") == 0 ) {
+        // Pre-fill so a keypad-only player can just press Enter.
+        sprintf(temp,"map %d",mapon);
+    }
+    else {
+        strcpy(temp,savedgamenames[select].name);
+    }
+    typemessageleng=(int)strlen(temp);
 
     while( !exit ) {
         handleevents();
@@ -942,8 +1125,8 @@ void savegametext(int select) {
                 temp[typemessageleng]='\0';
             }
             else {
-                strcpy(temp,"-");
                 typemessageleng=0;
+                temp[0]='\0';
             }
             keystatus[0xe]=0;
         }
